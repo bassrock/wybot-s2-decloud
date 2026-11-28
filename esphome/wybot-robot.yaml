@@ -22,6 +22,10 @@ esp32:
   board: esp32-c3-devkitm-1   # ESP32-C3-MINI-1, 4MB
   framework:
     type: esp-idf            # match the stock stack; best control on C3
+    sdkconfig_options:
+      # min chip rev 0 so esp_image_verify (the only self-OTA gate) accepts the robot's silicon
+      # revision and the newer-revision bench spare. Max rev left unbounded (IDF default).
+      CONFIG_ESP32C3_REV_MIN_0: y
 
 # --- connectivity ---
 wifi:
