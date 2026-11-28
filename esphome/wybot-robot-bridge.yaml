@@ -96,10 +96,12 @@ wybot_bridge:
   uart_id: mcu
   heartbeat_interval: 2s
   update_interval: 300ms
-  # HOST-DUTY KEEP-ALIVE (pending docs/robot-c3-host-duties.md): the robot MCU sets fault 0x695 b2 if
-  # it gets no DP42/DP113 host update for >1 s, and 0x695 b7 for a second feed >10 s. Both are clear
-  # under stock, so the stock C3 pushes something on that cadence. If the host-duty agent confirms a
-  # required push, add it to the component and enable it here before relying on long unattended runs.
+  # HOST DUTIES (confirmed, docs/robot-c3-host-duties.md): the GD32 needs almost nothing from us. The
+  # 0x695 b2/b7 "no update" faults are timers on the GD32's own USART1 sub-board link, NOT on our C3
+  # link, so we do NOT need to push DP42/DP113. Heartbeats are optional; wall-clock time is not needed.
+  # The one dependency: if the host announces net=4 (cloud up), the robot enters a "connected" state
+  # that powers down after 10 min with no DP query/write. We never send net-status, and we poll DPs
+  # continuously, so that path is never entered and the robot stays in native standalone standby.
   battery_datapoint: 50          # robot DP50 = [charge?][battery%]
   activity_datapoint: 111        # climbs while working
   numeric_datapoints:

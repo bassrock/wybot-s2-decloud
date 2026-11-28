@@ -62,8 +62,9 @@ def inspect_image(path: str):
     # min_chip_rev_full(2),max_chip_rev_full(2),rsv(4),hash_appended(1)
     seg_cnt = data[1]
     chip_id = struct.unpack_from("<H", data, 12)[0]
-    min_rev_full = struct.unpack_from("<H", data, 16)[0]
-    max_rev_full = struct.unpack_from("<H", data, 18)[0]
+    # offset 14 = deprecated min_chip_rev (1 byte); 15 = min_chip_rev_full, 17 = max_chip_rev_full
+    min_rev_full = struct.unpack_from("<H", data, 15)[0]
+    max_rev_full = struct.unpack_from("<H", data, 17)[0]
     return {
         "size": len(data),
         "seg_cnt": seg_cnt,
