@@ -108,9 +108,11 @@ wybot_bridge:
     # ---- battery / charge ----
     - { dp: 50, byte_offset: 1, byte_width: 1, name: "Battery", unit_of_measurement: "%", device_class: battery, state_class: measurement, accuracy_decimals: 0, tier: fast }
     - { dp: 50, byte_offset: 0, byte_width: 1, id: charge_state, name: "Charge State Raw", internal: true, tier: fast }
-    # ---- power rails (labels per docs/re-robot-mcu.md; DP59 label is under review, reads low) ----
-    - { dp: 59,  name: "Battery mV (DP59 raw)", state_class: measurement, entity_category: diagnostic, tier: fast }
-    - { dp: 111, name: "Pack Voltage (DP111)", state_class: measurement, entity_category: diagnostic, tier: fast }
+    # ---- power rails (battery block S+0x5d8, docs/re-robot-behaviour.md section 0) ----
+    - { dp: 25,  name: "Battery Voltage", unit_of_measurement: "mV", device_class: voltage, state_class: measurement, entity_category: diagnostic, tier: fast }
+    - { dp: 110, name: "Charge Current", unit_of_measurement: "mA", signed: true, device_class: current, state_class: measurement, entity_category: diagnostic, tier: fast }
+    - { dp: 111, name: "Charger Input mV", unit_of_measurement: "mV", device_class: voltage, state_class: measurement, entity_category: diagnostic, tier: fast }
+    - { dp: 205, name: "Coulomb Count (DP205)", state_class: measurement, entity_category: diagnostic }
     # ---- phase currents (signed), over-current sets fault 0x694 b0 when sum > 16000 ----
     - { dp: 60, name: "Current A (DP60)", signed: true, state_class: measurement, entity_category: diagnostic, tier: fast }
     - { dp: 61, name: "Current B (DP61)", signed: true, state_class: measurement, entity_category: diagnostic, tier: fast }
@@ -131,6 +133,7 @@ wybot_bridge:
     - { dp: 13, name: "Fault Bitmap (DP13)", format: hex, entity_category: diagnostic }
     - { dp: 68, name: "Fault/Status Block (DP68)", format: hex, entity_category: diagnostic }
     - { dp: 50, name: "Battery Raw (DP50)", format: hex, entity_category: diagnostic }
+    - { dp: 107, name: "Feature Mask (DP107)", format: hex, entity_category: diagnostic }  # 0x1FFF default; bit1 depth, bit2 wall-range cue
 
 # Decoded robot state (robot-DIRECT DP0 values, which differ from the dock's relayed 01..04 view).
 text_sensor:
@@ -194,9 +197,50 @@ sensor:
     update_interval: 60s
     entity_category: diagnostic
 
-# NOTE: start / stop / cleaning-mode / return-to-dock CONTROLS are intentionally NOT exposed yet.
-# The dock issues those as DP writes it translates for the robot; the robot-DIRECT command encoding
-# (which DP0/other values mean start/stop when written straight to the robot MCU) is being confirmed
-# from the GD32 decompile (docs/re-robot-behaviour.md). A wrong command write would make the robot
-# misbehave, so controls land once that mapping is confirmed. Until then, drive DPs via the
-# query_dp / write_enum / send_raw API actions above for testing.
+# --- Controls (robot-DIRECT DP writes, per docs/re-robot-behaviour.md) ---
+# These are the same DP writes the dock relays to the robot, issued straight over our host link.
+# Return-to-dock uses DP11=[02] (immediate acoustic homing), which is better than the app's [01]
+# (wall-follow-and-wait). Each is sent two or three times for reliability. These are MANUAL buttons:
+# nothing autonomous writes DPs. The auto-dock reliability policy (own the return threshold, re-arm
+# on silent give-up, charging watchdog) is documented in docs/re-robot-behaviour.md section 5.1 and
+# docs/robot-behaviour-tuning.md, to enable from HA after the commands are confirmed live.
+select:
+  - platform: template
+    name: "Cleaning Mode"
+    id: cleaning_mode
+    icon: mdi:broom
+    optimistic: false
+    update_interval: 3s
+    options: ["Floor", "Wall", "Wall Then Floor", "Advanced Full Pool", "Water Line", "Turbo Floor", "Eco Floor"]
+    lambda: |-
+      if (isnan(id(mode_raw).state)) return {};
+      int v = (int) id(mode_raw).state;
+      static const char *const M[] = {"Floor","Wall","Wall Then Floor","Advanced Full Pool","Water Line","Turbo Floor","Eco Floor"};
+      if (v >= 0 && v < 7) return std::string(M[v]);
+      return {};
+    set_action:
+      - lambda: |-
+          const auto &opts = id(cleaning_mode).traits.get_options();
+          for (size_t i = 0; i < opts.size(); i++)
+            if (opts[i] == x) { id(bridge).write_enum(1, (uint8_t) i); break; }
+
+button:
+  - platform: template
+    name: "Start Cleaning"
+    icon: mdi:play
+    on_press:
+      - lambda: "id(bridge).write_enum(0, 0x03);"   # DP0=3 cleaning (refused below 21% on the dock)
+  - platform: template
+    name: "Stop Cleaning"
+    icon: mdi:stop
+    on_press:
+      - lambda: "id(bridge).write_enum(0, 0x01);"   # DP0=1 idle
+  - platform: template
+    name: "Return to Dock"
+    icon: mdi:home-import-outline
+    on_press:
+      - repeat:
+          count: 3
+          then:
+            - lambda: "id(bridge).write_enum(11, 0x02);"   # DP11=2 immediate acoustic homing
+            - delay: 300ms
