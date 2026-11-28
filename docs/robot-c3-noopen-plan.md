@@ -227,3 +227,27 @@ Each non-DP command is also acked with cmd 0x1C `00`.
 => The unauthenticated BLE self-OTA mapper is live on stock firmware. This also means the DOCK could be
 re-de-clouded over BLE alone (no MQTT forge needed). Robot confirmation (`0x01 [7f]` should report hw 0.127.0)
 still needs the robot awake and in BLE range.
+
+## Live robot read, 2026-11-28 14:40 (read-only, robot out of water, on charger)
+
+Mac BLE straight to `WYS2P-...` (RSSI about -92, EE01 present, so the real robot and not a relay).
+
+| Probe | Reply payload | Meaning |
+|---|---|---|
+| `0x01 [7f]` | `7f 07 7f 00 02 02 13` + empty name | robot C3 is **hw 7.127.0, sw 2.2.19**. NOT BASIC (0.127.0) and NOT DS20 (5.127.0): a third build that is in no catalog we have seen |
+| `0x0C [7f]` | `7f 05` | self-OTA handler present and ready, same as the dock |
+| `0x01 [01]` | `01 2a 0d 02 01 07 16` + 12 B UID | robot GD32 hw 42.13.2, sw 1.7.22 (the decompiled image is the one installed) |
+| `0x13` | `7f 01 01 01 02 01 03 01` | version table |
+
+Consequences:
+- The BLE self-OTA route still stands (handler answers identically), but the opcode semantics were derived from the BASIC and DS20 builds. Before a real flash, confirm the 2.2.19 partition layout another way (bench on the spare C3 first, keep the stage-1 image under 1.5 MB, and expect esp_image_verify to be the only gate).
+- The MQTT forged-offer route must use hardwareVer `7.127.0`, not `0.127.0`.
+
+DP sweep (cmd 0x09, DP 0..255), notable values:
+- **DP13 = 0x00002080**, DP68 = `80200000 80000008 80000008 80000008`.
+  - 0x694 b7: DP38 sensor value == 0 for more than 10 s.
+  - 0x695 b5: storage read failed.
+- **DP38 = 0, DP39 (max) = 0, DP40 (min) = 20000**: the USART1 5A sensor has never produced an in-range (5000 to 20000) value since boot. 0x694 b6 is clear, so frames do arrive, they just carry 0. DP65/66 baselines = 10452 show it worked at some earlier water edge. Leading suspect for erratic cleaning and water-entry/dock logic.
+- DP50 = `01 16`: charging, 22 % (dock had reported 16 % earlier).
+- DP60/61/62 = -468 / 379 / -5, DP87-89 = 0 (motors idle), DP32-37 IMU alive (z about 17064, about 1 g), so 0x694 b4 clear.
+- DP59 = 87 does not fit the "battery mV" reading; DP111 = 25098 looks like a pack voltage (25.1 V). DP59 label needs revisiting.
