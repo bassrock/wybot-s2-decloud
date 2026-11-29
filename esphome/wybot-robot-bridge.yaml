@@ -20,6 +20,13 @@
 esphome:
   name: wybot-robot
   friendly_name: WyBot Robot
+  on_boot:
+    # Drive GPIO10 LOW as early as possible: it is the GD32 UART link ENABLE (active-low), NOT an
+    # LED. Confirmed 2026-11-28: with GPIO10 floating the GD32 is silent on 21/20; held low it
+    # replies to 0x01 with its product info. Must be low before the bridge starts polling.
+    priority: 900
+    then:
+      - output.turn_off: gd32_link_enable
 
 esp32:
   variant: esp32c3
@@ -80,12 +87,17 @@ external_components:
       path: components
     components: [ wybot_bridge ]
 
+# GPIO10 = GD32 link enable (active-low). Declared as a gpio output so it initializes LOW at
+# HARDWARE setup priority, before the bridge (LATE) starts; on_boot above also forces it low.
+output:
+  - platform: gpio
+    pin: GPIO10
+    id: gd32_link_enable
+
 uart:
   id: mcu
-  # Robot C3 -> GD32 pins. The dock uses GPIO21 TX / GPIO20 RX; the robot C3 is a different build so
-  # these are PENDING static confirmation (see docs/robot-c3-host-duties.md). Because this image is
-  # flashed over reversible ESPHome OTA, a wrong pin here is recoverable, not a brick. Confirm before
-  # the first stage-2 flash anyway.
+  # Robot C3 -> GD32 link, CONFIRMED live 2026-11-28 (pin-scan with GPIO10 held low): C3 TX GPIO21,
+  # C3 RX GPIO20, 115200 8N1 (same pins as the dock). The GD32 replies to 0x01 only while GPIO10 is low.
   tx_pin: GPIO21
   rx_pin: GPIO20
   baud_rate: 115200

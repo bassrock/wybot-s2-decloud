@@ -33,6 +33,16 @@ class WybotPinScan : public Component {
   void set_pins(std::vector<int> p) { this->pins_ = std::move(p); }
   void set_bauds(std::vector<int> b) { this->bauds_ = std::move(b); }
   void set_dwell_ms(uint32_t d) { this->dwell_ = d; }
+  // ACTIVE mode: drive a probe frame out a candidate TX pin while listening on each RX candidate.
+  // Needed when the MCU is a pure slave (never babbles), e.g. the robot GD32. tx_candidates are
+  // swept as the outer loop, rx (pins_) as the inner; a (tx,rx) pair that returns bytes is the link.
+  void set_active(bool a) { this->active_ = a; }
+  void set_tx_candidates(std::vector<int> t) { this->tx_ = std::move(t); }
+  void set_probe(std::vector<uint8_t> p) { this->probe_ = std::move(p); }
+  // ENABLE test: hold these pins statically HIGH/LOW for the whole scan (set once in setup, never
+  // muxed). Lets us assert a candidate GD32 enable/reset/buffer line while probing the UART pair.
+  void set_hold_high(std::vector<int> p) { this->hold_high_ = std::move(p); }
+  void set_hold_low(std::vector<int> p) { this->hold_low_ = std::move(p); }
   // Probing is armed by an explicit switch (default OFF). Until armed AND a HA/API client is
   // connected, no GPIO is touched -- on a sealed dock the device must first prove it is
   // reachable and stay watched before it ever re-muxes a pin.
@@ -67,6 +77,14 @@ class WybotPinScan : public Component {
   bool installed_{false};
   bool enabled_{false};
   bool was_gated_{true};  // so we log once when probing actually starts/stops
+  // active mode
+  bool active_{false};
+  std::vector<int> tx_;
+  std::vector<uint8_t> probe_;
+  int txi_{0};
+  uint32_t last_probe_{0};
+  std::vector<int> hold_high_;
+  std::vector<int> hold_low_;
 };
 
 }  // namespace wybot_pinscan

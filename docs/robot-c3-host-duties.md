@@ -217,3 +217,17 @@ What our ESPHome (esp-idf) build must match for the stock IDF 5.1.2 2nd-stage bo
 - [ ] Optional BLE bridge: EE01 -> UART verbatim, UART -> FF01 verbatim, with a denylist for 0x0A/0x20/0x22.
 - [ ] Build: ESP32-C3, 4MB DIO 80m, min rev <= v0.3, secure_version 0, unsigned, unencrypted,
       `firmware.ota.bin` < 1.5 MB (aim < 1.4 MB), bench-validated before any OTA.
+
+## CORRECTION 2026-11-28 (live): GPIO10 is the GD32 link ENABLE, not an LED
+
+Confirmed on the real robot after the takeover. With our firmware leaving GPIO10 floating, the GD32
+was silent on the UART (full active pin scan over every pin at 115200 = zero genuine replies, only
+adjacent-pin echo and USB-pin noise). Driving **GPIO10 LOW** (its stock end-state) made the GD32
+immediately answer 0x01 with its product-info frame
+(`AA 55 00 01 13 00 01 2A 0D 02 01 07 16 <12B UID> 8D` = board 1, hw 42.13.2, sw 1.7.22) on the
+**same pins as the dock: C3 TX GPIO21, C3 RX GPIO20, 115200 8N1**.
+
+So GPIO10 is an active-low enable/reset for the GD32 UART link (the BASIC image's "LED that blinks
+then stays low" was this line settling low = link enabled). The functional image must drive GPIO10
+low before the bridge starts (wybot-robot-bridge.yaml: gpio output `gd32_link_enable` + on_boot
+turn_off at priority 900). Full robot DP telemetry then flows (battery, currents, PWM, faults, IMU).

@@ -123,6 +123,14 @@ async def do_check(cli: Client):
 
 async def do_upload(cli: Client, image: bytes, chunk: int):
     n = len(image)
+    # Each 0x0b frame must fit in ONE ATT write (framing is 12 bytes: AA5500 + cmd + len2 + type +
+    # off4 + sum). A larger write triggers CoreBluetooth long-writes, which the C3's frame
+    # reassembler does not accept, so the first chunk NAKs. Clamp data to the negotiated MTU.
+    mtu = getattr(cli.bc, "mtu_size", 0) or 23
+    eff = max(16, min(chunk, mtu - 15))
+    if eff != chunk:
+        print(f"[upload] MTU {mtu}; data chunk {chunk} -> {eff} B to fit one ATT write")
+    chunk = eff
     print(f"[upload] OTA_START len={n} (0x0a) ...")
     await cli.send(0x0A, b"\x7f" + n.to_bytes(4, "little"))
     p = await cli.wait_frame(0x0A, timeout=12.0)  # includes slot erase

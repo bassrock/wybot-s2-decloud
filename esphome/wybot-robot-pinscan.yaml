@@ -1,0 +1,79 @@
+# ACTIVE UART pin-finder for the robot's ESP32-C3. The robot GD32 is a slave (never babbles), so a
+# passive listen finds nothing; this drives the 0x01[01] product-info query (which the GD32 answers,
+# proven over BLE) out each candidate TX pin while listening on each candidate RX pin, and logs the
+# (TX,RX) pair that returns bytes. Same node name/secrets as wybot-robot so the mDNS/API/OTA identity
+# stays continuous; flashed over reversible ESPHome OTA.
+#
+#   esphome run esphome/wybot-robot-pinscan.yaml --device 192.168.7.213   # watch for '** HIT **'
+
+esphome:
+  name: wybot-robot
+  friendly_name: WyBot Robot (pinscan)
+  on_boot:
+    priority: -100
+    then:
+      - lambda: "id(pinscan).set_enabled(true);"   # arm; the component still only scans while an API client is connected
+
+esp32:
+  variant: esp32c3
+  board: esp32-c3-devkitm-1
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_ESP32C3_REV_MIN_0: y
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  output_power: 8.5dB
+  ap:
+    ssid: "WyBot-Robot Setup"
+    password: !secret fallback_ap_password
+
+captive_portal:
+
+logger:
+  level: INFO          # HIT lines are WARN, per-pair summaries INFO; keep UART0 free
+  baud_rate: 0
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+  actions:
+    - action: boot_other_slot
+      then:
+        - lambda: "id(pinscan).boot_other_slot();"
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [ wybot_pinscan ]
+
+wybot_pinscan:
+  id: pinscan
+  uart_num: 1
+  active: true
+  candidate_pins: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 18, 19, 20, 21]   # RX candidates (now incl USB 18/19)
+  tx_candidates:  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 18, 19, 20, 21]   # TX candidates (outer sweep)
+  bauds: [115200]       # confirmed from the GD32 USART0 decompile
+  dwell_ms: 1000        # ~6 probes per (TX,RX) pair; a reply arrives well within this
+
+switch:
+  - platform: template
+    name: "Pin scan enabled"
+    optimistic: true
+    restore_mode: ALWAYS_ON
+    turn_on_action:
+      - lambda: "id(pinscan).set_enabled(true);"
+    turn_off_action:
+      - lambda: "id(pinscan).set_enabled(false);"
+
+sensor:
+  - platform: uptime
+    name: Uptime
+    entity_category: diagnostic

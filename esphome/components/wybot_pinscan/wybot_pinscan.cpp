@@ -1,4 +1,5 @@
 #include "wybot_pinscan.h"
+#include <algorithm>
 #include <driver/gpio.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
@@ -24,13 +25,38 @@ void WybotPinScan::setup() {
   cfg.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
   cfg.source_clk = UART_SCLK_DEFAULT;
 
-  esp_err_t e1 = uart_driver_install(this->uart_num_, 2048, 0, 0, nullptr, 0);
+  if (this->active_ && this->tx_.empty())
+    this->tx_ = this->pins_;
+  if (this->active_ && this->probe_.empty())
+    this->probe_ = {0xAA, 0x55, 0x00, 0x01, 0x01, 0x00, 0x01, 0x02};  // 0x01[01] product-info query
+
+  // ENABLE test: hold pins statically, and drop them from the tx/rx sweep so they stay held.
+  auto apply_hold = [this](std::vector<int> &pins, int level) {
+    for (int p : pins) {
+      gpio_reset_pin((gpio_num_t) p);
+      gpio_set_direction((gpio_num_t) p, GPIO_MODE_OUTPUT);
+      gpio_set_level((gpio_num_t) p, level);
+      ESP_LOGI(TAG, "HOLD GPIO%d = %d (enable-test static level)", p, level);
+      auto drop = [p](std::vector<int> &v) { v.erase(std::remove(v.begin(), v.end(), p), v.end()); };
+      drop(this->pins_);
+      drop(this->tx_);
+    }
+  };
+  apply_hold(this->hold_high_, 1);
+  apply_hold(this->hold_low_, 0);
+
+  esp_err_t e1 = uart_driver_install(this->uart_num_, 2048, 256, 0, nullptr, 0);
   esp_err_t e2 = uart_param_config(this->uart_num_, &cfg);
   this->installed_ = (e1 == ESP_OK && e2 == ESP_OK);
   ESP_LOGI(TAG, "ready on UART%d (install=0x%x cfg=0x%x); %u candidate pins x %u bauds, %ums dwell",
            (int) this->uart_num_, e1, e2, (unsigned) this->pins_.size(),
            (unsigned) this->bauds_.size(), (unsigned) this->dwell_);
-  ESP_LOGI(TAG, "listening PASSIVELY (RX only, TX never driven). Watch for '** HIT **' lines.");
+  if (this->active_)
+    ESP_LOGI(TAG, "ACTIVE mode: driving a %u-byte probe out each of %u TX candidate(s) while "
+                  "listening on each RX candidate. Watch for '** HIT **'.",
+             (unsigned) this->probe_.size(), (unsigned) this->tx_.size());
+  else
+    ESP_LOGI(TAG, "listening PASSIVELY (RX only, TX never driven). Watch for '** HIT **' lines.");
   ESP_LOGI(TAG, "probing is DISARMED until the 'Pin scan enabled' switch is on AND an API client "
                 "is connected -- no GPIO is touched before then.");
   this->log_partitions();
@@ -112,30 +138,51 @@ void WybotPinScan::loop() {
     // A line the GD32 drives idles HIGH (UART mark) even when no bytes flow, so the idle level is
     // a second, byte-independent tell for "this pin is a live UART TX from the MCU".
     int idle = gpio_get_level((gpio_num_t) this->pins_[this->pi_]);
-    if (this->aa55_ > 0) {
-      ESP_LOGW(TAG, "** HIT ** GPIO%d @ %d baud: %u bytes, %u AA55 frame-starts, idle=%d -> C3 RX",
+    const int tx = this->active_ ? this->tx_[this->txi_] : -1;
+    if (this->aa55_ > 0 || (this->active_ && this->bytes_seen_ > 0)) {
+      ESP_LOGW(TAG, "** HIT ** TX=GPIO%d RX=GPIO%d @ %d baud: %u bytes, %u AA55, idle=%d", tx,
                this->pins_[this->pi_], this->bauds_[this->bi_], (unsigned) this->bytes_seen_,
                (unsigned) this->aa55_, idle);
     } else {
-      ESP_LOGI(TAG, "   GPIO%d @ %d baud: %u bytes, no AA55, idle=%d", this->pins_[this->pi_],
-               this->bauds_[this->bi_], (unsigned) this->bytes_seen_, idle);
+      ESP_LOGI(TAG, "   TX=GPIO%d RX=GPIO%d @ %d baud: %u bytes, no AA55, idle=%d", tx,
+               this->pins_[this->pi_], this->bauds_[this->bi_], (unsigned) this->bytes_seen_, idle);
     }
   }
   this->advance_();
   this->last_switch_ = now;
   this->bytes_seen_ = 0;
   this->aa55_ = 0;
+  this->last_probe_ = 0;  // probe immediately in the new window
   const int pin = this->pins_[this->pi_];
   const int baud = this->bauds_[this->bi_];
   uart_set_baudrate(this->uart_num_, baud);
-  // RX only: tx/rts/cts unchanged (never routed), rx = candidate pin.
-  esp_err_t e = uart_set_pin(this->uart_num_, UART_PIN_NO_CHANGE, pin, UART_PIN_NO_CHANGE,
-                             UART_PIN_NO_CHANGE);
-  uart_flush_input(this->uart_num_);
-  ESP_LOGD(TAG, ">> now listening RX=GPIO%d @ %d baud (set_pin=0x%x)", pin, baud, e);
+  if (this->active_) {
+    const int tx = this->tx_[this->txi_];
+    if (tx == pin) {  // never drive and listen on the same pin; skip to the next window next loop
+      this->last_switch_ = 0;
+      return;
+    }
+    esp_err_t e = uart_set_pin(this->uart_num_, tx, pin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+    uart_flush_input(this->uart_num_);
+    ESP_LOGD(TAG, ">> probing TX=GPIO%d RX=GPIO%d @ %d baud (set_pin=0x%x)", tx, pin, baud, e);
+  } else {
+    // RX only: tx/rts/cts unchanged (never routed), rx = candidate pin.
+    esp_err_t e = uart_set_pin(this->uart_num_, UART_PIN_NO_CHANGE, pin, UART_PIN_NO_CHANGE,
+                               UART_PIN_NO_CHANGE);
+    uart_flush_input(this->uart_num_);
+    ESP_LOGD(TAG, ">> now listening RX=GPIO%d @ %d baud (set_pin=0x%x)", pin, baud, e);
+  }
 }
 
 void WybotPinScan::scan_window_() {
+  // In active mode, resend the probe a few times per window so a slave MCU has something to answer.
+  if (this->active_ && !this->probe_.empty()) {
+    const uint32_t now = millis();
+    if (now - this->last_probe_ >= 150) {
+      uart_write_bytes(this->uart_num_, (const char *) this->probe_.data(), this->probe_.size());
+      this->last_probe_ = now;
+    }
+  }
   uint8_t buf[256];
   int n = uart_read_bytes(this->uart_num_, buf, sizeof(buf), 0);
   if (n <= 0)
@@ -156,7 +203,13 @@ void WybotPinScan::advance_() {
   this->bi_++;
   if (this->bi_ >= (int) this->bauds_.size()) {
     this->bi_ = 0;
-    this->pi_ = (this->pi_ + 1) % (int) this->pins_.size();
+    this->pi_++;
+    if (this->pi_ >= (int) this->pins_.size()) {
+      this->pi_ = 0;
+      // Active mode sweeps the TX candidate as the outer loop; passive mode has no TX axis.
+      if (this->active_ && !this->tx_.empty())
+        this->txi_ = (this->txi_ + 1) % (int) this->tx_.size();
+    }
   }
 }
 
