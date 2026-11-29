@@ -31,7 +31,7 @@ esp32:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  output_power: 8.5dB        # same conservative value proven on the bench C3
+  output_power: 20dB         # full power (match stock); the real robot module handles it. 8.5dB was for the cheap bench board
   ap:
     ssid: "WyBot-Robot Setup"
     password: !secret fallback_ap_password

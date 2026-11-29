@@ -42,7 +42,7 @@ esp32:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  output_power: 8.5dB
+  output_power: 20dB    # full power to hold WiFi at the dock (8.5dB was the conservative bench value)
   ap:
     ssid: "WyBot-Robot Setup"
     password: !secret fallback_ap_password
