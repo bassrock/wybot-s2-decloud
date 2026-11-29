@@ -131,7 +131,10 @@ Only 0x697 b0 and b6 lead to state 7. b1-b4 are sticky latches (never cleared, l
 2. One false wall hit halves the following legs (`nav+0xba` feedback loop), so coverage collapses into short legs.
 3. Gyro drift over 30 min wall phases; with DP2 != 0 (live 3) the heading is never re-squared on wall contact.
 4. DP8 > 40 band inversion (live 30 is fine).
-5. Host not feeding DP42/DP113: wall-range cue goes bad, `0x695 b2` watchdog trips every second.
+5. SUPERSEDED (not a host duty): `0x695 b2` is fed by DP42/DP113 reports from the USART1 sub-board, not by
+   host writes (robot-c3-host-duties.md 3.1), and on the live robot b2 is clear (healthy sub-board). Host
+   writes of DP42/DP113 land in the wall-range inputs and can mis-drive behaviour, so do NOT feed DP42/DP113
+   from the host.
 
 ## 3. Return-to-dock and docking
 
@@ -226,8 +229,10 @@ vt+0x48), DP11 (1 or 2, see 3.1), DP15-18 (accepted, discarded), DP42/DP113 (hos
 ## 5. Improvement options, ranked by risk
 
 ### 5.1 Host-only (replacement C3 firmware writing DPs / commands), no flash change
-1. **Feed DP42 and DP113 at >= 1 Hz** like the stock C3, or the `0x695 b2` watchdog trips and the wall-range cue is
-   garbage. If we cannot reproduce them, clear DP107 bit2 (write 0x1FFB) after each boot.
+1. **Do NOT feed DP42/DP113 (SUPERSEDED).** The stock C3 never writes DP42/DP113 from the host; `0x695 b2` is
+   fed by the USART1 sub-board (robot-c3-host-duties.md 3.1), and host writes of DP42/DP113 land in the
+   wall-range inputs and can mis-drive behaviour. If the (sub-board) wall-range cue is ever bad, clear DP107
+   bit2 (write 0x1FFB) after each boot instead.
 2. **Own the return decision.** Watch the acoustic battery % (dock DP50) and DP0; send return at 35-40 % instead of
    waiting for 24.0 V. Use DP11 = [02] (acoustic homing) rather than [01].
 3. **Re-send return.** If DP0 drops to 1 while away from the dock with low battery, or the dock reports no acoustic link

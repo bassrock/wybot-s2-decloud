@@ -11,8 +11,9 @@ SAFETY:
   * Writing requires BOTH --upload and --yes-write-to-device.
   * The image is validated locally (magic, chip id, chip-rev range, size) before any write; if it
     would fail the on-device esp_image_verify, the upload is refused up front.
-  * --target-rev N must match the board's actual silicon revision (read it with --check first);
-    the upload is refused unless the image header's min/max rev range includes it.
+  * --target-rev N must match the board's actual silicon revision. --check prints the hw family and
+    sw version but NOT the chip rev; read the rev with esptool (chip_id) or the module markings. When
+    --target-rev is given, the upload is refused unless the image header's min/max rev range includes it.
 
 Requires: bleak. Run with the project venv, isolated:
   ~/Personal/homeassistant-dev/pywybot/.venv/bin/python -I scripts/ble_ota_push.py --help
@@ -117,7 +118,7 @@ async def do_check(cli: Client):
     print("[check] 0x0c[7f] self-OTA status ...")
     await cli.send(0x0C, b"\x7f")
     p = await cli.wait_frame(0x0C, timeout=4.0)
-    print("  reply:", p.hex() if p else "none", "-> ready" if p and len(p) > 1 and p[1] == 0x05 else "")
+    print("  reply:", p.hex() if p else "none", "-> ready" if p and len(p) > 1 and p[-1] == 0x05 else "")
     return True
 
 
@@ -134,13 +135,17 @@ async def do_upload(cli: Client, image: bytes, chunk: int):
     print(f"[upload] OTA_START len={n} (0x0a) ...")
     await cli.send(0x0A, b"\x7f" + n.to_bytes(4, "little"))
     p = await cli.wait_frame(0x0A, timeout=12.0)  # includes slot erase
-    if not p or len(p) < 2 or p[1] != 0x00:
+    # Status is the LAST payload byte. The client-protocol summary shows replies as [7f, status],
+    # but the decompiled handler table (docs/re-c3-self-ota.md) shows [7f, 00, status]. Checking
+    # p[-1] is correct for both and, unlike p[1], actually catches a non-zero FAIL status in the
+    # 3-byte form (p[1] there is a constant 0x00, so a failed write would otherwise read as OK).
+    if not p or len(p) < 2 or p[-1] != 0x00:
         print("  OTA_START rejected:", p.hex() if p else "timeout")
         return False
     print("  ok")
     await cli.send(0x0C, b"\x7f")
     p = await cli.wait_frame(0x0C, timeout=6.0)
-    if not p or len(p) < 2 or p[1] != 0x05:
+    if not p or len(p) < 2 or p[-1] != 0x05:
         print("  not ready:", p.hex() if p else "timeout")
         return False
     print("[upload] writing chunks (0x0b) ...")
@@ -151,7 +156,7 @@ async def do_upload(cli: Client, image: bytes, chunk: int):
         for attempt in range(6):
             await cli.send(0x0B, b"\x7f" + off.to_bytes(4, "little") + data)
             p = await cli.wait_frame(0x0B, timeout=2.0)
-            if p and len(p) >= 2 and p[1] == 0x00:
+            if p and len(p) >= 2 and p[-1] == 0x00:
                 break
             print(f"  chunk @{off} NAK/timeout (try {attempt+1})")
         else:
@@ -165,7 +170,7 @@ async def do_upload(cli: Client, image: bytes, chunk: int):
     print("[upload] UPDATE_OVER (0x0d) ...")
     await cli.send(0x0D, b"\x7f")
     p = await cli.wait_frame(0x0D, timeout=5.0)
-    if not p or len(p) < 2 or p[1] != 0x03:
+    if not p or len(p) < 2 or p[-1] != 0x03:
         print("  OVER not acked:", p.hex() if p else "timeout")
         return False
     print("  ok (status 3)")
@@ -223,7 +228,8 @@ async def main():
         if args.upload and args.yes_write_to_device:
             with open(args.upload, "rb") as f:
                 image = f.read()
-            await do_upload(cli, image, args.chunk)
+            if not await do_upload(cli, image, args.chunk):
+                sys.exit("upload did not complete successfully (device keeps its current image)")
         else:
             await do_check(cli)
 

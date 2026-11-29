@@ -30,7 +30,9 @@ single writes register (we send 3x for margin).
 - **Seated needs >= 400 mA for 3.1 s**, else 10 retries then idle near the dock.
 - **Dead pressure sensor** cleared DP107 bit1, which removes waterline and top-of-wall detection;
   climbs now end only on a 25 s timeout (a large part of the erratic cleaning).
-- **RTC chip fault** (0x695 b5): the DP19 vendor schedule may never fire.
+- **RTC/storage not currently faulted.** The 0x695 b5 storage/RTC fault bit is CLEAR in live data
+  (DP13 = 0x80000000, i.e. only the 0x694 b7 "depth value stuck at 0" bit is set), so the RTC is not
+  implicated; a non-firing DP19 vendor schedule is not evidence of an RTC fault.
 
 ## Recommended host policy (enable from HA after live command confirmation)
 Watch the robot's own DP0 (state) and battery. On our C3 firmware the battery % is DP50 byte1 and
@@ -43,7 +45,7 @@ battery voltage is DP25 (mV).
    battery, or charging has not started, press Return again. The robot never retries itself.
 3. [SAFE] **Charging watchdog.** If DP0 is 1 (not 0xF charging) for ~1 min after a return, press
    Return again: the seat check gave up.
-4. [SAFE] **Schedules from HA.** DP15/DP16 are discarded and DP19 depends on the faulty RTC, so run
+4. [SAFE] **Schedules from HA.** DP15/DP16 are discarded and DP19 depends on the RTC, so run
    start/stop and clean-time limits from HA (Start button, then Return after N minutes), not the
    vendor schedule.
 5. [TEST] **Settings hygiene** (writes the robot honours, see section 4 of the RE doc):
@@ -59,16 +61,17 @@ battery voltage is DP25 (mV).
     # trigger: Robot State == "Idle" for 60s AND Battery <= 40 AND Charge Current < 100mA
     #   action: press button.wybot_robot_return_to_dock   (re-arm / charging watchdog)
 
-## The DP42 / DP107 question (do NOT auto-apply) [AVOID without testing]
-DP42/DP113 are a >=1 Hz host feed that also carries a wall-range value into S+0x646..0x64c, used by
-the DP107 bit2 wall-range escape. The stock C3 sourced that value from somewhere our firmware does
-not have. So:
-- Feeding DP42 a counter would put GARBAGE into the wall-range cue and could trigger false wall
-  escapes (worse cleaning), so we do NOT feed it.
-- Not feeding it trips the 0x695 b2 "no host keep-alive" status bit. If a live test shows b2 actually
-  halts or degrades cleaning, the fix is to clear DP107 bit2 (and bit1) once after boot, e.g. write
-  DP107 = 0x1FF9, so the stale/absent cue is ignored while every other escape (slip, entanglement,
-  stalls, climb timeout) stays on. Confirm the effect of b2 first; only then consider this.
+## The DP42 / DP107 question (SUPERSEDED: do NOT feed DP42/DP113) [AVOID]
+DP42/DP113 are a >=1 Hz feed from the USART1 sub-board, NOT a host feed; the stock C3 never writes
+them from the host (robot-c3-host-duties.md 3.1). The DP107 bit2 wall-range escape reads a wall-range
+value at S+0x646..0x64c that the sub-board supplies, and host writes of DP42/DP113 land in those same
+wall-range inputs. So:
+- Feeding DP42/DP113 from the host would put GARBAGE into the wall-range cue and could trigger false
+  wall escapes (worse cleaning) and otherwise mis-drive behaviour, so we do NOT feed them.
+- `0x695 b2` is the sub-board DP42/DP113 feed watchdog, not a host keep-alive; host writes do not
+  refresh it, and on the live robot b2 is clear (healthy sub-board). If the wall-range cue is ever
+  bad, clear DP107 bit2 (and bit1) once after boot, e.g. write DP107 = 0x1FF9, so the stale/absent
+  cue is ignored while every other escape (slip, entanglement, stalls, climb timeout) stays on.
 
 ## GD32 firmware patches (later, higher risk, needs SWD fallback)
 If host-side tuning is not enough, docs/re-robot-behaviour.md section 5.2 lists exact byte patches to

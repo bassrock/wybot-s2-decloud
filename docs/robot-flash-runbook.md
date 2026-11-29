@@ -10,7 +10,9 @@ refuses to switch the boot slot on an invalid image (docs/re-c3-self-ota.md). Th
 boot, no anti-rollback and no MD5. So:
 - A corrupt/truncated/incompatible upload leaves the robot booting its current stock firmware.
 - The ONLY genuinely irreversible step is the first successful flash (stage-1). After that, every
-  update is ESPHome OTA, which has its own rollback.
+  update is ESPHome OTA. There is no app-rollback net: the robot's stock bootloader has no rollback
+  support, so a valid-but-wrong image is not auto-reverted. The only net is ESPHome safe mode (10
+  failed boots), which needs the app to boot far enough to start its fallback AP.
 Residual risk is a VALID image that boots but misbehaves. Stage-1 is connectivity-only (drives no
 GPIO) and is validated on a spare first, which drives that near zero.
 
@@ -49,8 +51,8 @@ Expect `rev_range=0..199 ... Dry parse only`. Any `REFUSED` line here means do n
     python -I scripts/ble_ota_push.py --name WYS2P \
         --upload esphome/.esphome/build/wybot-robot/build/wybot-robot.bin \
         --target-rev 3 --yes-write-to-device
-Streams ~890 KB in 512-byte chunks (a few minutes over BLE), then 0x0d/0x0e. The C3 verifies and
-reboots into our image.
+Streams ~890 KB in MTU-minus-15 byte chunks (497 bytes at MTU 512), a few minutes over BLE, then
+0x0d/0x0e. The C3 verifies and reboots into our image.
 
 ## Step 5 - confirm takeover
 - Re-run Step 0: if it still reports sw 2.2.19, esp_image_verify rejected the image and stock is
@@ -61,5 +63,8 @@ reboots into our image.
 
 ## Rollback / recovery
 - Before stage-1 takeover: nothing to roll back; a failed upload keeps stock.
-- After takeover: ESPHome OTA (and its rollback) handles bad stage-2 images. A hard brick would need
-  opening the robot for a UART/USB reflash, which is why stage-1 is minimal and bench-validated.
+- After takeover: ESPHome OTA handles stage-2 updates, but there is no rollback net (the stock
+  bootloader has no anti-rollback), so a valid-but-wrong image is not auto-reverted; the only net is
+  ESPHome safe mode (10 failed boots), which needs the app to boot far enough to start its fallback AP.
+  A hard brick would need opening the robot for a UART/USB reflash, which is why stage-1 is minimal
+  and bench-validated.

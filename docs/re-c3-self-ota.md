@@ -36,9 +36,10 @@ image we have and the dock 2.2.20 behaves identically live. Confidence [H] unles
 ## Upload protocol our client implements (board 0x7f)
 1. 0x0a `[7f][len u32 LE]`  (len = full app .bin size, raw, NO 4-byte prefix) -> wait `[7f][00]` (<=10 s, slot erase)
 2. 0x0c `[7f]` -> `[7f][05]`
-3. for off in 0..len step N(<=512): 0x0b `[7f][off u32 LE][bin[off:off+N]]` -> `[7f][00]`, resend on NAK/timeout
+3. for off in 0..len step N (= MTU minus 15, 497 at MTU 512): 0x0b `[7f][off u32 LE][bin[off:off+N]]` -> `[7f][00]`, resend on NAK/timeout
 4. 0x0d `[7f]` -> `[7f][03]`
 5. 0x0e `[7f]` -> `[7f][00]`, device verifies + reboots
 
-Frame: `AA 55 00 cmd len(LE16) payload sum8`. EE01 reassembles up to 0x410 B/frame, so 512-byte data
-chunks are safe. Chunks carry absolute offset, so order/retry is trivial.
+Frame: `AA 55 00 cmd len(LE16) payload sum8`. EE01 reassembles up to 0x410 B/frame; our client clamps
+each data chunk to the BLE MTU minus 15 bytes (497 bytes at MTU 512), well within that. Chunks carry
+absolute offset, so order/retry is trivial.

@@ -14,12 +14,16 @@ command are documented in [`../docs/protocol-confirmed.md`](../docs/protocol-con
 |------|------------|
 | `wybot-dock-bridge.yaml` | **The functional image.** UART bridge + all DP sensors, the `select`/`button` controls, and the on-device cleaning-detection binary sensor. This is what runs on the dock. |
 | `wybot-dock.yaml` | Connectivity-only image (WiFi + API + OTA, no GPIO). A known-good minimal boot used to prove the board joins WiFi; kept as a safe fallback. |
-| `wybot-dock-pinscan.yaml` | One-shot UART pin scanner (`wybot_pinscan` component) used to find GPIO21/20. Kept for reproducibility. |
 | `wybot-dock-tap.yaml` | Passive UART tap used to capture live MCU frames. |
 | `components/wybot_bridge/` | The reusable external component (C3↔MCU DP bridge). |
-| `components/wybot_pinscan/` | The pin-scanner external component. |
 
-All four YAMLs use `name: wybot-dock`, so every one of them compiles to
+The one-shot UART pin-scan diagnostics (`wybot-*-pinscan.yaml`, `wybot-robot-enable.yaml`,
+`wybot-robot-diag.yaml`) and the `wybot_pinscan` component were removed once GPIO21/20 (and the
+robot's GPIO10 link-enable) were confirmed: they shared a `name:` with production and could drive
+UART TX onto arbitrary pins, so they were a standing footgun. See git history and
+[`../docs/uart-pins.md`](../docs/uart-pins.md) for how the pins were found.
+
+All remaining dock YAMLs use `name: wybot-dock`, so every one of them compiles to
 `.esphome/build/wybot-dock/build/firmware.ota.bin` (the path `scripts/flash_from_stock.py` expects).
 
 ## Using the `wybot_bridge` component

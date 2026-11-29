@@ -98,23 +98,42 @@ class WybotBridge : public PollingComponent, public uart::UARTDevice {
   void query_dp(uint8_t dp) { this->send_cmd(0x09, {dp}); }
   void heartbeat() { this->send_cmd(0x00, {}); }
 
-  // DP writes (control). value encoded per type.
+  // DP writes (control). value encoded per type. A denylist refuses writes that could corrupt
+  // calibration or latch a test override: DP14 = pressure/surface calibration overwrite, DP106 =
+  // sensor-override test hook that freezes the battery/current readings until reboot.
+  static bool write_dp_blocked_(uint8_t dp) { return dp == 14 || dp == 106; }
   void write_bool(uint8_t dp, bool v) {
+    if (write_dp_blocked_(dp)) { ESP_LOGW("wybot_bridge", "write DP%u BLOCKED (calibration/override)", dp); return; }
     this->send_cmd(0x04, dp_frame_(dp, 0x01, {(uint8_t) (v ? 1 : 0)}));
     this->bump_fast_();
   }
   void write_enum(uint8_t dp, uint8_t v) {
+    if (write_dp_blocked_(dp)) { ESP_LOGW("wybot_bridge", "write DP%u BLOCKED (calibration/override)", dp); return; }
     this->send_cmd(0x04, dp_frame_(dp, 0x04, {v}));
     this->bump_fast_();
   }
   void write_int(uint8_t dp, int32_t v) {
+    if (write_dp_blocked_(dp)) { ESP_LOGW("wybot_bridge", "write DP%u BLOCKED (calibration/override)", dp); return; }
     this->send_cmd(0x04, dp_frame_(dp, 0x02,
                                    {(uint8_t) (v & 0xFF), (uint8_t) ((v >> 8) & 0xFF),
                                     (uint8_t) ((v >> 16) & 0xFF), (uint8_t) ((v >> 24) & 0xFF)}));
     this->bump_fast_();
   }
-  // Escape hatch for exploration from HA: send arbitrary raw bytes verbatim.
-  void send_raw(const std::vector<uint8_t> &bytes) { this->write_array(bytes); }
+  // Escape hatch for exploration from HA: send arbitrary raw bytes verbatim, EXCEPT MCU
+  // firmware-update / bootloader-entry opcodes (0x0A-0x0E) and the factory opcodes (0x20 data-block,
+  // 0x22 test mode, 0x46 factory reset). Those have NO recovery path on this sealed, no-backup
+  // device, so one stray HA service call must not be able to trigger them. cmd byte is bytes[3] in
+  // the AA 55 00 <cmd> ... frame.
+  void send_raw(const std::vector<uint8_t> &bytes) {
+    if (bytes.size() >= 4 && bytes[0] == 0xAA && bytes[1] == 0x55 && bytes[2] == 0x00) {
+      uint8_t cmd = bytes[3];
+      if ((cmd >= 0x0A && cmd <= 0x0E) || cmd == 0x20 || cmd == 0x22 || cmd == 0x46) {
+        ESP_LOGW("wybot_bridge", "send_raw BLOCKED: cmd 0x%02X is a firmware/factory opcode (brick risk)", cmd);
+        return;
+      }
+    }
+    this->write_array(bytes);
+  }
 
  protected:
   struct NumReg { uint8_t dp; sensor::Sensor *s; float scale; int offset; int width; bool is_signed; };

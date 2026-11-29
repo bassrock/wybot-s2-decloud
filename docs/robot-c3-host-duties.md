@@ -129,7 +129,8 @@ object (`M+0x490`) failures in `FUN_08011e90`, not only storage reads.
 - Should: answer MCU `0x03` with `0x03` empty, then report net=0. Answer MCU `0x1b`/`0x1c` with the
   formats in section 2 when we have SNTP time (log them; they may never happen).
 - Optional: `0x01 [01]` at boot (version + UID), `0x24 [01]` (model string).
-- Not needed: DP42/DP113 pushes, any GPIO.
+- Not needed: DP42/DP113 pushes. (GPIO10 is NOT optional: it must be driven LOW on boot as the
+  active-low GD32 link enable, see the CORRECTION below.)
 
 ---
 
@@ -199,12 +200,14 @@ What our ESPHome (esp-idf) build must match for the stock IDF 5.1.2 2nd-stage bo
 - Plain unsigned app, valid checksum + appended SHA-256 (normal ESPHome `firmware.ota.bin`); no
   encryption; eFuse block rev window must include 0.0 (default).
 - WyBot's partition table stays in place; ESPHome finds `nvs`/`otadata` by label at runtime, proven on
-  the dock (`ota-flashing.md`). Keep `boot_other_slot` to reach stock again.
+  the dock (`ota-flashing.md`). Note: on the robot `boot_other_slot` does NOT reach stock again. The
+  stock C3 firmware (2.2.19) was overwritten by the first ESPHome OTA and is in no catalog, so stock is
+  unrecoverable.
 
 ---
 
 ## Replacement firmware must do
-- [ ] UART0, TX GPIO21, RX GPIO20, 115200 8N1. Leave GPIO10 alone (or use it as a status LED).
+- [ ] UART0, TX GPIO21, RX GPIO20, 115200 8N1. Drive GPIO10 LOW on boot (active-low GD32 link enable; see the CORRECTION below).
 - [ ] Heartbeat `0x00` every 15 s (1 s while unanswered); flag the MCU as offline when it stops answering.
 - [ ] Send `0x02 [net, ble]` after boot and on change, resend every 3 s until acked. Default `[00 00]`
       (offline, autonomous standby). Use `[04 00]` only if DP polling (0x04/0x09) is guaranteed at least
