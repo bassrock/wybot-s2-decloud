@@ -8,7 +8,7 @@ DEST="bin"
 mkdir -p "$DEST"
 pass=0; fail=0
 # skip header + comment lines
-while IFS=$'\t' read -r board role chip model hw sw url md5; do
+while IFS=$'\t' read -r board role chip model hw sw url md5 size; do
   [[ "$board" == "board" || "$board" == \#* || -z "${url:-}" ]] && continue
   fname="$DEST/$(basename "$url")"
   echo ">> $board/$model  $(basename "$url")"
@@ -16,6 +16,8 @@ while IFS=$'\t' read -r board role chip model hw sw url md5; do
     curl -fsSL -o "$fname" "$url" || { echo "   DOWNLOAD FAILED"; ((fail++)); continue; }
   fi
   got=$(md5 -q "$fname" 2>/dev/null || md5sum "$fname" | awk '{print $1}')
+  gotsz=$(wc -c < "$fname" | tr -d ' ')
+  if [[ -n "${size:-}" && "$gotsz" != "$size" ]]; then echo "   size MISMATCH got=$gotsz want=$size"; ((fail++)); continue; fi
   if [[ "$got" == "$md5" ]]; then echo "   md5 OK"; ((pass++)); else echo "   md5 MISMATCH got=$got want=$md5"; ((fail++)); fi
 done < manifest.tsv
 echo "---- $pass verified, $fail failed ----"
