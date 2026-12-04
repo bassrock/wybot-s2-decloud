@@ -11,7 +11,7 @@ committed (it is a derivative of WyBot's firmware); this is the findings digest.
 - Integrity: plaintext, `Secure version: 0`, no signed footer (see `ota-security.md`).
 - UART-to-MCU: the image contains `iot_uart_task` but **no `driver/uart/uart.c` strings**, i.e. the bridge drives the UART via the HAL/registers directly rather than the stock IDF driver. Exact TX/RX GPIO + baud are therefore not a simple driver-call read; they come from an interactive xref of `iot_uart_task` (future deep-RE pass) or, more cheaply, a logic-analyzer capture once the dock is opened.
 
-## robot — GD32E103 (`WYS2P` = S2 Pro)  **[keep]**
+## robot — GD32F303xG-class (XL) (`WYS2P` = S2 Pro)  **[keep]**
 - `WYBOT_S2P_main_V1.7.22_new.bin`, Cortex-M3, SP `0x2001_8000` (≈96 KB SRAM → largest/most complex of the MCUs), reset `0x0801_f77d`, 209 functions.
 - Confirmed direct peripheral use: **RCC** (clock tree), **TIM2**, **GPIOA** (plus more reached via HAL base+offset that Ghidra leaves unresolved without an SVD).
 - Role: robot motor / pump / navigation controller. This is the board whose behavior we deliberately leave untouched.

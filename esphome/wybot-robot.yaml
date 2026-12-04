@@ -22,12 +22,16 @@ esp32:
   board: esp32-c3-devkitm-1   # ESP32-C3-MINI-1, 4MB
   framework:
     type: esp-idf            # match the stock stack; best control on C3
+    sdkconfig_options:
+      # min chip rev 0 so esp_image_verify (the only self-OTA gate) accepts the robot's silicon
+      # revision and the newer-revision bench spare. Max rev left unbounded (IDF default).
+      CONFIG_ESP32C3_REV_MIN_0: y
 
 # --- connectivity ---
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  output_power: 8.5dB        # same conservative value proven on the bench C3
+  output_power: 20dB         # full power (match stock); the real robot module handles it. 8.5dB was for the cheap bench board
   ap:
     ssid: "WyBot-Robot Setup"
     password: !secret fallback_ap_password

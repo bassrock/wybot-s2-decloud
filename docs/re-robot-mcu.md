@@ -118,7 +118,7 @@ Report builder: `FUN_0801d7b8`. Write handler: `FUN_0801d230`. Write side effect
 
 | DP | type/len | Source | W | Meaning (confidence) |
 |---|---|---|---|---|
-| 0 | enum/1 | S+0x2ba | W len1 (blocked if state 0xF and `S+0x600`<21) | **robot state / command**. Values seen: 0xD default, 9 (cmd 0x22), 0xC, 6, 0xD (locks DP9/10), 0xE upgrade pass-through, 0xF. **Any DP0 write clears fault bits 0x694 b0-b3 and 0x697 b0** [C] |
+| 0 | enum/1 | S+0x2ba | W len1 (blocked if state 0xF and `S+0x600`<21) | **robot state / command**. Values seen: 0xD default, 9 (cmd 0x22), 0xC, 6, 0xD (locks DP9/10), 0xE upgrade pass-through, 0xF (= charging; the error state is 7, per the re-robot-behaviour.md state table). **Any DP0 write clears fault bits 0x694 b0-b3 and 0x697 b0** [C] |
 | 1 | enum/1 | S+0x2bb | W len1 | cleaning mode [I, matches dock DP1] (default 2) |
 | 2 | enum/1 | S+0x1f9 | W len1, persisted | setting (default 3) [G] |
 | 3 | int/4 | u16 S+0x1f1 | W len4 | setting, default 500 [G] |
@@ -151,7 +151,7 @@ Report builder: `FUN_0801d7b8`. Write handler: `FUN_0801d230`. Write side effect
 | 49 | enum/1 | `*(S+0x5d4)+0x18` | - | status [G] |
 | 50 | raw/2 | S+0x5ff | - | [G] |
 | 51-58 | int/4 | float x1000 from S+0xc,0x10,0x1c,0x20,0x24,0x28,0x14,0x18 | - | calibration gain/offset floats used by the ADC pipeline [I] |
-| 59 | int/4 | s16 S+0x00 | - | **battery voltage, mV**: ADC0 ch0 (PA0) x 3.3/4096 x 11 x 1000, IIR-filtered [C formula; I meaning] |
+| 59 | int/4 | s16 S+0x00 | - | **battery voltage (unit uncertain)**: ADC0 ch0 (PA0) x 3.3/4096 x 11 x 1000, IIR-filtered. Labelled mV, but the live value is 87, implausible for mV, so the mV unit is a guess [C formula; I meaning; G unit] |
 | 60 | int/4 | s16 S+0x02 | - | current sensor A, ADC ch5 (PA5), cal gain/offset [I] |
 | 61 | int/4 | s16 S+0x04 | - | current sensor B, ADC ch6 (PA6) [I] |
 | 62 | int/4 | s16 S+0x06 | - | current sensor C, ADC ch1 (PA1); sum of 60+61+62 > 16000 sets fault b0 [C] |

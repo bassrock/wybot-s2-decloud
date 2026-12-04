@@ -20,6 +20,8 @@ esp32:
   board: esp32-c3-devkitm-1
   framework:
     type: esp-idf
+    sdkconfig_options:
+      CONFIG_ESP32C3_REV_MIN_0: y   # boot on the dock's silicon rev
 
 wifi:
   ssid: !secret wifi_ssid

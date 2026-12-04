@@ -158,7 +158,10 @@ void WybotBridge::update() {
 
   // slow slot (or fast ring empty): a static DP past its re-poll interval wins.
   for (auto &kv : this->static_last_) {
-    if (now - kv.second >= this->static_interval_ms_) {
+    // kv.second == 0 is the "never polled" sentinel set in setup(): without this the first poll of
+    // every static DP would wait a full static_interval after boot (now - 0 >= interval is false
+    // until millis() reaches the interval), leaving DP39/40/65/66 etc. unknown for ~10 min.
+    if (kv.second == 0 || now - kv.second >= this->static_interval_ms_) {
       kv.second = now;
       this->query_dp(kv.first);
       return;

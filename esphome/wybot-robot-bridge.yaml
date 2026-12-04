@@ -1,0 +1,287 @@
+# FUNCTIONAL stage-2 image for the WyBot S2 ROBOT's own ESP32-C3 (the comms brain inside the robot).
+#
+# Unlike the dock image, this C3 is wired DIRECTLY to the robot's GD32 motor/nav MCU, so it sees the
+# robot's full internal datapoint set in real time (battery mV, phase currents, motor PWM, fault
+# bitmap, IMU) instead of the thin battery/state subset the dock hears over the acoustic link.
+#
+# FLASH ORDER (important):
+#   1. wybot-robot.yaml (connectivity only, drives NO GPIO) is the FIRST, irreversible flash, pushed
+#      over WyBot's unauthenticated BLE self-OTA (scripts/ble_ota_push.py). Validate on a spare C3
+#      first. The stock bootloader has no secure boot and no app rollback, so only a known-good image
+#      may be the first one on.
+#   2. THIS image is flashed SECOND, over ESPHome OTA, which IS reversible. So the UART pins and the
+#      behaviour logic below do not carry the first-flash bricking risk; they can be iterated freely.
+#
+# Protocol (RE'd from the robot GD32 image WYBOT_S2P_main_V1.7.22, docs/re-robot-mcu.md):
+#   USART0 115200 8N1, AA 55 00 cmd plen(LE) payload cksum(sum&0xFF). The MCU is a slave.
+#   cmd 0x00 heartbeat, 0x09 query DP, 0x04 write DP; MCU replies 0x05 DP report.
+#   DP report entry = dp_id(1) type(1) len(1) data[len]; int data little-endian.
+
+esphome:
+  name: wybot-robot
+  friendly_name: WyBot Robot
+  on_boot:
+    # Drive GPIO10 LOW as early as possible: it is the GD32 UART link ENABLE (active-low), NOT an
+    # LED. Confirmed 2026-11-28: with GPIO10 floating the GD32 is silent on 21/20; held low it
+    # replies to 0x01 with its product info. Must be low before the bridge starts polling.
+    priority: 900
+    then:
+      - output.turn_off: gd32_link_enable
+
+esp32:
+  variant: esp32c3
+  board: esp32-c3-devkitm-1
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      # Build the app image header with min chip rev 0 so esp_image_verify (the only gate in the
+      # self-OTA finalize) accepts whatever silicon revision the sealed robot carries, and also the
+      # newer-revision bench spare. Max rev stays at the IDF default (chip rev 199 / v1.99), not
+      # unbounded; that range still covers both the robot and the spare.
+      CONFIG_ESP32C3_REV_MIN_0: y
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  output_power: 20dB    # full power to hold WiFi at the dock (8.5dB was the conservative bench value)
+  reboot_timeout: 0s    # never reboot on WiFi loss: a submerged clean has no WiFi for its whole run
+  ap:
+    ssid: "WyBot-Robot Setup"
+    password: !secret fallback_ap_password
+
+captive_portal:
+
+logger:
+  level: INFO
+  baud_rate: 0          # free UART0 for the bridge; logs go over the API
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+  reboot_timeout: 0s    # keep bridging the GD32 even when no HA client is connected
+  actions:
+    - action: query_dp
+      variables: { dp: int }
+      then: [ lambda: "id(bridge).query_dp((uint8_t) dp);" ]
+    - action: write_bool
+      variables: { dp: int, value: bool }
+      then: [ lambda: "id(bridge).write_bool((uint8_t) dp, value);" ]
+    - action: write_enum
+      variables: { dp: int, value: int }
+      then: [ lambda: "id(bridge).write_enum((uint8_t) dp, (uint8_t) value);" ]
+    - action: write_int
+      variables: { dp: int, value: int }
+      then: [ lambda: "id(bridge).write_int((uint8_t) dp, (int32_t) value);" ]
+    - action: send_raw
+      variables:
+        data: int[]
+      then:
+        - lambda: |-
+            std::vector<uint8_t> v(data.begin(), data.end());
+            id(bridge).send_raw(v);
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [ wybot_bridge ]
+
+# GPIO10 = GD32 link enable (active-low). Declared as a gpio output so it initializes LOW at
+# HARDWARE setup priority, before the bridge (LATE) starts; on_boot above also forces it low.
+output:
+  - platform: gpio
+    pin: GPIO10
+    id: gd32_link_enable
+
+uart:
+  id: mcu
+  # Robot C3 -> GD32 link, CONFIRMED live 2026-11-28 (pin-scan with GPIO10 held low): C3 TX GPIO21,
+  # C3 RX GPIO20, 115200 8N1 (same pins as the dock). The GD32 replies to 0x01 only while GPIO10 is low.
+  tx_pin: GPIO21
+  rx_pin: GPIO20
+  baud_rate: 115200
+  rx_buffer_size: 2048
+
+wybot_bridge:
+  id: bridge
+  uart_id: mcu
+  heartbeat_interval: 2s
+  update_interval: 300ms
+  # HOST DUTIES (confirmed, docs/robot-c3-host-duties.md): the GD32 needs almost nothing from us. The
+  # 0x695 b2/b7 "no update" faults are timers on the GD32's own USART1 sub-board link, NOT on our C3
+  # link, so we do NOT need to push DP42/DP113. Heartbeats are optional; wall-clock time is not needed.
+  # The one dependency: if the host announces net=4 (cloud up), the robot enters a "connected" state
+  # that powers down after 10 min with no DP query/write. We never send net-status, and we poll DPs
+  # continuously, so that path is never entered and the robot stays in native standalone standby.
+  battery_datapoint: 50          # robot DP50 = [charge?][battery%]
+  activity_datapoint: 111        # climbs while working
+  numeric_datapoints:
+    # ---- battery / charge ----
+    - { dp: 50, byte_offset: 1, byte_width: 1, name: "Battery", unit_of_measurement: "%", device_class: battery, state_class: measurement, accuracy_decimals: 0, tier: fast }
+    - { dp: 50, byte_offset: 0, byte_width: 1, id: charge_state, name: "Charge State Raw", internal: true, tier: fast }
+    # ---- power rails (battery block S+0x5d8, docs/re-robot-behaviour.md section 0) ----
+    - { dp: 25,  name: "Battery Voltage", unit_of_measurement: "mV", device_class: voltage, state_class: measurement, entity_category: diagnostic, tier: fast }
+    - { dp: 110, name: "Charge Current", unit_of_measurement: "mA", signed: true, device_class: current, state_class: measurement, entity_category: diagnostic, tier: fast }
+    - { dp: 111, name: "Charger Input mV", unit_of_measurement: "mV", device_class: voltage, state_class: measurement, entity_category: diagnostic, tier: fast }
+    - { dp: 205, name: "Coulomb Count (DP205)", state_class: measurement, entity_category: diagnostic }
+    # ---- phase currents (signed), over-current sets fault 0x694 b0 when sum > 16000 ----
+    - { dp: 60, name: "Current A (DP60)", signed: true, state_class: measurement, entity_category: diagnostic, tier: fast }
+    - { dp: 61, name: "Current B (DP61)", signed: true, state_class: measurement, entity_category: diagnostic, tier: fast }
+    - { dp: 62, name: "Current C (DP62)", signed: true, state_class: measurement, entity_category: diagnostic, tier: fast }
+    # ---- motor PWM (signed): 87/88 drive wheels, 89 pump/impeller ----
+    - { dp: 87, name: "Drive PWM A (DP87)", signed: true, state_class: measurement, entity_category: diagnostic, tier: fast }
+    - { dp: 88, name: "Drive PWM B (DP88)", signed: true, state_class: measurement, entity_category: diagnostic, tier: fast }
+    - { dp: 89, name: "Pump PWM (DP89)", signed: true, state_class: measurement, entity_category: diagnostic, tier: fast }
+    # ---- depth/pressure sensor (currently faulted per the live read; kept visible, not acted on) ----
+    - { dp: 38, name: "Depth Sensor (DP38)", state_class: measurement, entity_category: diagnostic, tier: fast }
+    # Depth-sensor diagnosis: the GD32 persists the min/max value and the water-entry/exit baselines.
+    # If these hold a real value (~5000-20000) the sensor works in water; all-0 / never-updated = dead.
+    - { dp: 39, name: "Depth Max Seen (DP39)", state_class: measurement, entity_category: diagnostic, tier: static }
+    - { dp: 40, name: "Depth Min Seen (DP40)", state_class: measurement, entity_category: diagnostic, tier: static }
+    - { dp: 65, name: "Depth Baseline In (DP65)", state_class: measurement, entity_category: diagnostic, tier: static }
+    - { dp: 66, name: "Depth Baseline Out (DP66)", state_class: measurement, entity_category: diagnostic, tier: static }
+    # Second value in the SAME 5A sensor frame as DP38 (temp candidate), plus its offset DP67. This is
+    # the dead-element vs dead-frame split: DP41 nonzero / drifting with ambient means the 5A frame is
+    # live and only the pressure channel is dead; DP41 == DP67 (both pinned 0) means the whole 5A frame
+    # is absent or zeroed, i.e. the sensor front-end itself is gone.
+    - { dp: 41, name: "Second Sensor (DP41)", state_class: measurement, entity_category: diagnostic, tier: fast }
+    - { dp: 67, name: "Sensor Offset (DP67)", state_class: measurement, entity_category: diagnostic, tier: fast }
+    # ---- raw status/mode enums backing the text entities ----
+    - { dp: 0,  id: status_raw, name: "Robot State Raw", internal: true, tier: fast }
+    - { dp: 1,  id: mode_raw,   name: "Cleaning Mode Raw", internal: true, tier: fast }
+    # ---- lifetime counters (constant-ish): polled once then every static_interval ----
+    - { dp: 23, name: "Runtime Counter (DP23)", state_class: total_increasing, entity_category: diagnostic, tier: static }
+    - { dp: 24, name: "Odometer (DP24)", state_class: total_increasing, entity_category: diagnostic, tier: static }
+  text_datapoints:
+    - { dp: 13, name: "Fault Bitmap (DP13)", format: hex, entity_category: diagnostic }
+    - { dp: 68, name: "Fault/Status Block (DP68)", format: hex, entity_category: diagnostic }
+    - { dp: 50, name: "Battery Raw (DP50)", format: hex, entity_category: diagnostic }
+    - { dp: 107, name: "Feature Mask (DP107)", format: hex, entity_category: diagnostic }  # 0x1FFF default; bit1 depth, bit2 wall-range cue
+
+# Decoded robot state (robot-DIRECT DP0 values, which differ from the dock's relayed 01..04 view).
+text_sensor:
+  - platform: template
+    name: "Robot State"
+    icon: mdi:robot-vacuum
+    update_interval: 2s
+    lambda: |-
+      if (isnan(id(status_raw).state)) return {};
+      switch ((int) id(status_raw).state) {
+        case 0x00: return std::string("Manual/remote");
+        case 0x01: return std::string("Idle");
+        case 0x02: return std::string("Armed/auto-start");
+        case 0x03: return std::string("Cleaning");
+        case 0x04: return std::string("Returning to dock");
+        case 0x06: return std::string("Power-off pending");
+        case 0x07: return std::string("Error");
+        case 0x09: return std::string("Factory test");
+        case 0x0B: return std::string("Network/pairing hold");
+        case 0x0C: return std::string("Special remote mode");
+        case 0x0D: return std::string("Off/sleep");
+        case 0x0E: return std::string("OTA pass-through");
+        case 0x0F: return std::string("Charging");
+        case 0x10: return std::string("Charger lost");
+        default:   return std::string("State ") + std::to_string((int) id(status_raw).state);
+      }
+  # Human-readable fault decode from the DP13 bitmap (docs/re-robot-mcu.md section 2.3). The stock
+  # app has NO fault-text table, so this is the only place faults are named.
+  - platform: template
+    name: "Fault Summary"
+    icon: mdi:alert-circle
+    update_interval: 3s
+    lambda: |-
+      // Read the DP13 fault bytes individually, not as one signed int. dp_int() returns a NEGATIVE
+      // value whenever bit31 is set, and the old "if (v < 0) return {}" misread that as "no value"
+      // and blanked a real nav/behaviour fault. dp_byte() sidesteps the sign problem. Bytes map to
+      // registers 0x694=b0, 0x695=b1, 0x696=b2, 0x697=b3. Labels per docs/re-robot-mcu.md 2.3.
+      uint8_t b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+      if (!id(bridge).dp_byte(13, 0, b0)) return {};   // DP13 not reported yet
+      id(bridge).dp_byte(13, 1, b1);
+      id(bridge).dp_byte(13, 2, b2);
+      id(bridge).dp_byte(13, 3, b3);
+      if ((b0 | b1 | b2 | b3) == 0) return std::string("OK");
+      std::string s;
+      auto add = [&](const char *m){ if(!s.empty()) s += ", "; s += m; };
+      if (b0 & 0x01) add("over-current");
+      if (b0 & 0x02) add("drive motor A stall");
+      if (b0 & 0x04) add("drive motor B stall");
+      if (b0 & 0x08) add("pump/brush stall");
+      if (b0 & 0x10) add("IMU init fail");
+      if (b0 & 0x40) add("no depth-sensor frame");
+      if (b0 & 0x80) add("depth value stuck 0");
+      if (b1 & 0x04) add("no sub-board feed (DP42/113)");
+      if (b1 & 0x10) add("storage write failed");
+      if (b1 & 0x20) add("storage/RTC read failed");
+      if (b1 & 0x80) add("no secondary sensor feed");
+      if (b3) add("nav/behaviour latch");
+      return s;
+
+binary_sensor:
+  - platform: template
+    name: "Fault Present"
+    device_class: problem
+    lambda: |-
+      int v = id(bridge).dp_int(13);
+      if (v < 0) return {};
+      return v != 0;
+
+sensor:
+  - platform: uptime
+    name: Uptime
+    entity_category: diagnostic
+  - platform: wifi_signal
+    name: WiFi Signal
+    update_interval: 60s
+    entity_category: diagnostic
+
+# --- Controls (robot-DIRECT DP writes, per docs/re-robot-behaviour.md) ---
+# These are the same DP writes the dock relays to the robot, issued straight over our host link.
+# Return-to-dock uses DP11=[02] (immediate acoustic homing), which is better than the app's [01]
+# (wall-follow-and-wait). Each is sent two or three times for reliability. These are MANUAL buttons:
+# nothing autonomous writes DPs. The auto-dock reliability policy (own the return threshold, re-arm
+# on silent give-up, charging watchdog) is documented in docs/re-robot-behaviour.md section 5.1 and
+# docs/robot-behaviour-tuning.md, to enable from HA after the commands are confirmed live.
+select:
+  - platform: template
+    name: "Cleaning Mode"
+    id: cleaning_mode
+    icon: mdi:broom
+    optimistic: false
+    update_interval: 3s
+    options: ["Floor", "Wall", "Wall Then Floor", "Advanced Full Pool", "Water Line", "Turbo Floor", "Eco Floor"]
+    lambda: |-
+      if (isnan(id(mode_raw).state)) return {};
+      int v = (int) id(mode_raw).state;
+      static const char *const M[] = {"Floor","Wall","Wall Then Floor","Advanced Full Pool","Water Line","Turbo Floor","Eco Floor"};
+      if (v >= 0 && v < 7) return std::string(M[v]);
+      return {};
+    set_action:
+      - lambda: |-
+          const auto &opts = id(cleaning_mode).traits.get_options();
+          for (size_t i = 0; i < opts.size(); i++)
+            if (opts[i] == x) { id(bridge).write_enum(1, (uint8_t) i); break; }
+
+button:
+  - platform: template
+    name: "Start Cleaning"
+    icon: mdi:play
+    on_press:
+      - lambda: "id(bridge).write_enum(0, 0x03);"   # DP0=3 cleaning (refused below 21% on the dock)
+  - platform: template
+    name: "Stop Cleaning"
+    icon: mdi:stop
+    on_press:
+      - lambda: "id(bridge).write_enum(0, 0x01);"   # DP0=1 idle
+  - platform: template
+    name: "Return to Dock"
+    icon: mdi:home-import-outline
+    on_press:
+      - repeat:
+          count: 3
+          then:
+            - lambda: "id(bridge).write_enum(11, 0x02);"   # DP11=2 immediate acoustic homing
+            - delay: 300ms

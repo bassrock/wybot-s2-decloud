@@ -1,0 +1,65 @@
+# WyBot Pool Robot - local ESPHome bridge native vacuum entity (added 2026-11-08).
+# Modern template integration (the legacy `vacuum: platform: template` format was removed).
+# Fronts the local ESPHome entities so the robot has the same start/stop/return/mode controls the
+# WYBOT app had, fully local (no cloud). This is the single source of truth for vacuum.wybot_pool_robot
+# (unique_id wybot_pool_robot); do NOT also ship a second wybot_vacuum.yaml, or it creates a shadow
+# vacuum.wybot_pool_robot_2 and the two fight over the same name.
+#
+# It prefers the robot's OWN decoded state + cleaning mode (authoritative, but live only while the
+# robot is surfaced on the dock, since WiFi cannot penetrate water) and falls back to the dock's
+# acoustically-relayed signals when the robot is submerged. "Actually cleaning" lives IN THE DOCK
+# FIRMWARE (binary_sensor.wybot_dock_cleaning, from battery-drain + the DP111 run-counter), because
+# the relayed DP0 under-reports "stopped" once the robot swims off. Controls go through the DOCK
+# buttons, which relay over the acoustic link so stop / return work mid-clean.
+#
+# Notes:
+#  * availability stops the entity rendering a misleading "idle" when every source is offline.
+#  * state is a single trimmed {{ }} expression on purpose: a folded if/elif block can emit stray
+#    whitespace and make HA render the state "unknown".
+#  * the modern template vacuum uses `fan_speeds:` (not `fan_speed_list:`).
+#  * No battery_level: HA deprecated battery on vacuum entities and it would show 0% when the robot
+#    is offline. Battery lives on sensor.wybot_robot_battery / sensor.wybot_dock_robot_battery.
+template:
+  - vacuum:
+      name: "WyBot Pool Robot"
+      unique_id: wybot_pool_robot
+      availability: >-
+        {{ has_value('sensor.wybot_robot_robot_state')
+           or has_value('sensor.wybot_dock_cleaning_status')
+           or has_value('binary_sensor.wybot_dock_robot_charging') }}
+      state: >-
+        {{ 'cleaning' if (states('sensor.wybot_robot_robot_state') == 'Cleaning' or is_state('binary_sensor.wybot_dock_cleaning','on'))
+           else 'returning' if (states('sensor.wybot_robot_robot_state') == 'Returning to dock' or states('sensor.wybot_dock_cleaning_status') in ['Returning','Returning to dock'])
+           else 'error' if states('sensor.wybot_robot_robot_state') == 'Error'
+           else 'docked' if (states('sensor.wybot_robot_robot_state') in ['Charging','Idle','Off/sleep'] or is_state('binary_sensor.wybot_dock_robot_charging','on') or is_state('binary_sensor.wybot_dock_docked','on') or states('sensor.wybot_dock_robot_battery')|int(0) >= 99)
+           else 'idle' }}
+      fan_speed: >-
+        {{ states('select.wybot_robot_cleaning_mode')
+           if has_value('select.wybot_robot_cleaning_mode')
+           else states('select.wybot_dock_cleaning_mode') }}
+      fan_speeds:
+        - Floor
+        - Wall
+        - Wall Then Floor
+        - Advanced Full Pool
+        - Water Line
+        - Turbo Floor
+        - Eco Floor
+      start:
+        - action: button.press
+          target:
+            entity_id: button.wybot_dock_start_cleaning
+      stop:
+        - action: button.press
+          target:
+            entity_id: button.wybot_dock_stop_cleaning
+      return_to_base:
+        - action: button.press
+          target:
+            entity_id: button.wybot_dock_return_to_dock
+      set_fan_speed:
+        - action: select.select_option
+          target:
+            entity_id: select.wybot_robot_cleaning_mode
+          data:
+            option: "{{ fan_speed }}"
